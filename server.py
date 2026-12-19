@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote, urlsplit
 import jobs
 from download import ROOT, BLOCK, package, publish, remote, space
 
+VERSION = "1.0.1"
 PS4 = os.getenv("HUB_PS4", "10.77.0.2")
 HOST = os.getenv("HUB_LAN", "10.77.0.1")
 PORT = int(os.getenv("HUB_PORT", "8777"))
@@ -75,7 +76,7 @@ def status():
                 files.append(dict(name=p.name, size=p.stat().st_size))
         except FileNotFoundError:
             continue
-    return dict(version="1.0", free=disk.free, total=disk.total, ethernet=link,
+    return dict(version=VERSION, free=disk.free, total=disk.total, ethernet=link,
                 ps4=dict(ip=PS4, ftp=link and online(2121), installer=link and online(12800)),
                 packages=files, jobs=jobs.status(), catalog=cached(), sources=sources)
 
@@ -215,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             return self.send(status())
         if path == "/health":
-            return self.send({"ok": True, "version": "1.0"})
+            return self.send({"ok": True, "version": VERSION})
         try:
             target = package(unquote(path[1:]))
             if target.is_file():

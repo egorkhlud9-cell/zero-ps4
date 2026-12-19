@@ -234,7 +234,7 @@ el('ftp').onclick=function(){
 function draw(d){
  data=d
  el('connection').textContent=d.ethernet?'Ethernet подключён':'Нет сигнала Ethernet'
- el('ip').textContent='PS4 · '+d.ps4.ip
+ el('ip').textContent='Hub '+d.version+' · PS4 '+d.ps4.ip
  el('space').value=100*(1-d.free/d.total)
  el('storage').textContent=size(d.free)+' свободно из '+size(d.total)
  el('services').textContent='FTP '+(d.ps4.ftp?'доступен':'недоступен')+' · Установщик '+(d.ps4.installer?'доступен':'недоступен')

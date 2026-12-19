@@ -45,6 +45,14 @@ class Tests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_release(self):
+        code, raw = self.call("/api/status")
+        self.assertEqual(code, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["version"], "1.0.1")
+        self.assertTrue({"catalog", "jobs", "packages"} <= data.keys())
+        self.assertEqual(json.loads(self.call("/health")[1])["version"], data["version"])
+
     def test_library(self):
         headers = {"X-Filename": "hero.pkg"}
         self.assertEqual(self.call("/api/upload", payload, headers)[0], 200)
