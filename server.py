@@ -88,9 +88,20 @@ def install(target):
         body = json.dumps(dict(type="direct", packages=[url]))
         conn.request("POST", "/api/install", body, {"Content-Type": "application/json"})
         response = conn.getresponse()
-        result = json.loads(response.read(65536))
+        raw = response.read(65536)
+        try:
+            result = json.loads(raw)
+        except (ValueError, UnicodeError) as exc:
+            code = re.search(rb'"error_code"\s*:\s*(0[xX][0-9a-fA-F]{1,8})\b', raw)
+            detail = code[1].decode() if code else "некорректный ответ"
+            raise ValueError(f"Ошибка установщика PS4 — {detail}") from exc
         if response.status // 100 != 2 or not isinstance(result, dict) or result.get("status") != "success":
+            if isinstance(result, dict) and "error_code" in result:
+                raise ValueError(f"Ошибка установщика PS4 — {result['error_code']}")
             raise ValueError("Установщик отклонил запрос или вернул неизвестный ответ")
+        task = result.get("task_id")
+        if type(task) is not int or task < 0:
+            raise ValueError(f"PS4 не подтвердила запуск загрузки (task_id={task}). Проверь уведомления на консоли.")
         return result
     finally:
         conn.close()
