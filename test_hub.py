@@ -149,6 +149,28 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "0x80990019"):
                 server.install(target)
 
+    def test_hdd(self):
+        (root / "store.pkg").write_bytes(payload)
+        with patch("server.ftplib.FTP") as connector:
+            ftp = connector.return_value.__enter__.return_value
+            ftp.cwd.side_effect = [None, server.ftplib.error_perm("550 missing"), None]
+            ftp.nlst.return_value = []
+            ftp.size.return_value = len(payload)
+            self.assertIn("/data/pkg", server.ftp_action("hdd", "store.pkg"))
+            ftp.mkd.assert_called_once_with("/data/pkg")
+            ftp.cwd.assert_called_with("/data/pkg")
+            ftp.rename.assert_called_once_with(ftp.size.call_args.args[0], "store.pkg")
+            ftp.cwd.side_effect = None
+            ftp.size.return_value = len(payload) - 1
+            with self.assertRaisesRegex(ValueError, "Размер"):
+                server.ftp_action("hdd", "store.pkg")
+            ftp.delete.assert_called_once_with(ftp.size.call_args.args[0])
+            ftp.rename.assert_called_once()
+            ftp.nlst.return_value = ["store.pkg"]
+            with self.assertRaises(ValueError):
+                server.ftp_action("hdd", "store.pkg")
+            self.assertEqual(ftp.storbinary.call_count, 2)
+
     def test_ftp(self):
         with patch("server.ftplib.FTP") as connector:
             client = connector.return_value.__enter__.return_value
