@@ -141,6 +141,13 @@ class Tests(unittest.TestCase):
             response.read.return_value = b'{"status":"fail"}'
             with self.assertRaises(ValueError):
                 server.install(target)
+            for value in (-1, None, False, "7"):
+                response.read.return_value = json.dumps(dict(status="success", task_id=value)).encode()
+                with self.assertRaisesRegex(ValueError, "task_id"):
+                    server.install(target)
+            response.read.return_value = b'{ "status": "fail", "error_code": 0x80990019 }'
+            with self.assertRaisesRegex(ValueError, "0x80990019"):
+                server.install(target)
 
     def test_ftp(self):
         with patch("server.ftplib.FTP") as connector:
