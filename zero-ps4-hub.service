@@ -1,0 +1,19 @@
+[Unit]
+Description=ZERO PS4 Hub
+After=network.target zero-ps4-firewall.service
+
+[Service]
+User=zero-ps4
+Group=zero-ps4
+ExecStart=/usr/bin/python3 -B /opt/zero-ps4/server.py
+Restart=on-failure
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/srv/zero-ps4/packages
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

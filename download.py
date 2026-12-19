@@ -1,77 +1,134 @@
+import http.client
 import ipaddress
 import os
+import shutil
 import socket
 import ssl
-import http.client
-import shutil
-import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
-ROOT = Path("/srv/zero-ps4/packages")
+ROOT = Path(os.getenv("HUB_ROOT", "/srv/zero-ps4/packages"))
+RESERVE = 512 * 1024**2
+BLOCK = 256 * 1024
 
-def download(url, name):
-    if not name or Path(name).name != name or not name.lower().endswith(".pkg") or len(name.encode()) > 240:
-        raise ValueError("Invalid package name")
-    u = urlsplit(url)
-    if u.scheme != "https" or not u.hostname or u.username or u.password or u.port not in (None, 443):
-        raise ValueError("Public HTTPS URL required")
-    addresses = socket.getaddrinfo(u.hostname, 443, type=socket.SOCK_STREAM)
-    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
-        raise ValueError("Public destination required")
-    address = addresses[0][4][0]
-    class PinnedConnection(http.client.HTTPSConnection):
-        def connect(self):
-            raw = socket.create_connection((address, 443), self.timeout)
-            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+def package(name):
+    if (not isinstance(name, str) or not name.lower().endswith(".pkg")
+            or name.startswith(".") or len(name.encode()) > 240
+            or any(ord(c) < 32 or c in "/\\\x7f" for c in name)):
+        raise ValueError("Нужно имя файла .pkg без пути")
     target = ROOT / name
+    if target.is_symlink():
+        raise ValueError("Ссылка на файл запрещена")
+    return target
+
+
+def check_url(url):
+    if not isinstance(url, str) or len(url) > 8192 or not url.isascii() or any(ord(c) <= 32 for c in url):
+        raise ValueError("Проверь кодировку URL")
+    u = urlsplit(url)
+    if (u.scheme != "https" or not u.hostname or u.username is not None
+            or u.port not in (443, None) or "%" in u.hostname or "\\" in url):
+        raise ValueError("Нужна прямая HTTPS-ссылка")
+    return u
+
+
+class PublicConnection(http.client.HTTPSConnection):
+    def connect(self):
+        addresses = socket.getaddrinfo(self.host, 443, socket.AF_INET, socket.SOCK_STREAM)
+        ips = [ipaddress.ip_address(a[4][0]) for a in addresses]
+        if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+            raise ValueError("Разрешены только публичные адреса")
+        with socket.create_connection((str(ips[0]), 443), self.timeout) as raw:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+@contextmanager
+def remote(url, headers=None):
+    for _ in range(6):
+        u = check_url(url)
+        conn = PublicConnection(u.hostname, timeout=30, context=ssl.create_default_context())
+        try:
+            path = (u.path or "/") + ("?" + u.query if u.query else "")
+            conn.request("GET", path, headers={"User-Agent": "ZeroHub/1", **(headers or {})})
+            response = conn.getresponse()
+            if response.status in (301, 302, 303, 307, 308):
+                url = urljoin(url, response.getheader("Location") or "")
+                continue
+            yield response
+            return
+        finally:
+            conn.close()
+    raise ValueError("Слишком много перенаправлений")
+
+
+def space(size):
+    if size < 0 or shutil.disk_usage(ROOT).free < RESERVE + size:
+        raise ValueError("Недостаточно места с резервом 512 МиБ")
+
+
+def publish(temp, target):
+    with temp.open("rb") as f:
+        if f.read(4) != b"\x7fCNT" or temp.stat().st_size <= 4:
+            raise ValueError("Неверный заголовок PKG")
+        os.fsync(f.fileno())
+    os.link(temp, target)
+    temp.unlink()
+
+
+def download(url, name, temp, progress):
+    target = package(name)
     if target.exists():
-        raise FileExistsError(name)
-    conn = PinnedConnection(u.hostname, timeout=30, context=ssl.create_default_context())
-    temp = None
-    try:
-        conn.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""), headers={"Accept-Encoding":"identity"})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise ValueError("HTTP " + str(response.status) + "; use final direct URL")
-        expected = response.getheader("Content-Length")
-        expected = int(expected) if expected is not None else None
-        limit = shutil.disk_usage(ROOT).free - 512 * 1024**2
-        if limit < 4 or (expected is not None and (expected < 4 or expected > limit)):
-            raise ValueError("Invalid size or insufficient disk space")
-        with tempfile.NamedTemporaryFile(dir=ROOT, prefix=".download-", delete=False) as out:
-            temp = Path(out.name)
-            magic = response.read(4)
-            if magic != b"\x7fCNT":
-                raise ValueError("Not a PS4 PKG")
-            out.write(magic)
-            count = 4
-            while True:
-                chunk = response.read(256 * 1024)
-                if not chunk:
-                    break
-                count += len(chunk)
-                if count > limit or shutil.disk_usage(ROOT).free < 512 * 1024**2 + len(chunk):
-                    raise ValueError("Insufficient disk space")
-                out.write(chunk)
-            if expected is not None and count != expected:
-                raise ValueError("Incomplete download")
-            out.flush()
-            os.fsync(out.fileno())
-        os.link(temp, target)
-        return count
-    finally:
-        conn.close()
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+        raise ValueError("Файл уже есть")
+    tag = temp.with_suffix(".etag")
+    offset = temp.stat().st_size if temp.exists() and tag.exists() else 0
+    headers = {}
+    if offset:
+        headers = {"Range": f"bytes={offset}-", "If-Range": tag.read_text()}
+    with remote(url, headers) as response:
+        if response.status == 200:
+            offset = 0
+        elif response.status != 206 or not offset:
+            raise ValueError(f"HTTP {response.status}")
+        length = int(response.getheader("Content-Length", "-1"))
+        total = offset + length
+        if length <= 0 or response.getheader("Transfer-Encoding"):
+            raise ValueError("Сервер должен сообщать размер файла")
+        if offset and response.getheader("Content-Range") != f"bytes {offset}-{total-1}/{total}":
+            raise ValueError("Некорректный диапазон")
+        space(length)
+        etag = response.getheader("ETag", "")
+        if offset and etag != headers["If-Range"]:
+            raise ValueError("Файл изменился")
+        with temp.open("ab" if offset else "wb") as out:
+            if not offset:
+                tag.unlink(missing_ok=True)
+                if etag.startswith('"') and etag.endswith('"') and etag.isprintable():
+                    tag.write_text(etag)
+            count = offset
+            while count < total:
+                progress(count, total)
+                data = response.read(min(BLOCK, total - count))
+                if not data:
+                    raise ValueError("Загрузка прервана")
+                if not count and not data.startswith(b"\x7fCNT"):
+                    raise ValueError("Неверный заголовок PKG")
+                space(len(data))
+                out.write(data)
+                count += len(data)
+        progress(count, total)
+    publish(temp, target)
+    tag.unlink(missing_ok=True)
+    return total
+
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="Download your own PS4 PKG over HTTPS")
+    import tempfile
+    parser = argparse.ArgumentParser()
     parser.add_argument("url")
     parser.add_argument("name")
     args = parser.parse_args()
-    try:
-        print("Saved bytes:", download(args.url, args.name))
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        parser.exit(1, str(exc) + "\n")
+    with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+        print(download(args.url, args.name, Path(folder) / "cli.part", lambda n, total: None))
