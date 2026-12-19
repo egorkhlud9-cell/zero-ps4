@@ -131,6 +131,14 @@ def ftp_action(command, name):
         ftp.connect(PS4, 2121)
         ftp.login()
         ftp.cwd("/data")
+        if command == "hdd":
+            try:
+                ftp.cwd("/data/pkg")
+            except ftplib.error_perm as exc:
+                if not str(exc).startswith("550"):
+                    raise
+                ftp.mkd("/data/pkg")
+                ftp.cwd("/data/pkg")
         try:
             listing = ftp.nlst()
         except ftplib.error_perm as e:
@@ -160,9 +168,14 @@ def ftp_action(command, name):
             part = ".zero-" + secrets.token_hex(10) + ".part"
             try:
                 with target.open("rb") as src:
+                    expected = os.fstat(src.fileno()).st_size
                     ftp.storbinary("STOR " + part, src, BLOCK)
+                if command == "hdd" and ftp.size(part) != expected:
+                    raise ValueError("Размер копии на PS4 не совпал. Передача отменена.")
                 ftp.rename(part, name)
-            except ftplib.all_errors:
+                if command == "hdd":
+                    return "Скопировано в /data/pkg. На PS4 выбери HDD в Package Installer."
+            except (ValueError, *ftplib.all_errors):
                 try:
                     ftp.delete(part)
                 except ftplib.all_errors:
@@ -280,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
             jobs.action(int(body["id"]), cmd)
         elif cmd == "catalog":
             catalog(body["repo"])
-        elif cmd in ("ftp", "import", "export"):
+        elif cmd in ("ftp", "import", "export", "hdd"):
             return ftp_action(cmd, name)
         elif cmd in ("delete", "install"):
             target = package(name)
