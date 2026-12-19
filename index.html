@@ -179,7 +179,9 @@ function send(cmd,body,done){
   var result
   try{result=JSON.parse(x.responseText)}catch(e){notify('Нет ответа сервера');return}
   if(!result.ok){notify(result.error||'Ошибка запроса');return}
-  notify(typeof result.response==='string'?result.response:'Запрос выполнен')
+  if(cmd==='install' && result.response && typeof result.response.task_id==='number')
+   notify('PS4 приняла задание №'+result.response.task_id+'. Ход загрузки смотри в уведомлениях PS4.')
+  else notify(typeof result.response==='string'?result.response:'Запрос выполнен')
   if(done)done(result.response)
   refresh()
  }
