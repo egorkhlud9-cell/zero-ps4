@@ -23,6 +23,14 @@ payload = b"\x7fCNT" + bytes(range(256)) * 2048
 class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Test fixtures live on tmpfs, which can be smaller than the SD reserve.
+        # Keep the production threshold and model free space deterministically.
+        disk = download.shutil.disk_usage(root)
+        capacity = download.RESERVE + len(payload) * 4
+        usage = disk._replace(total=capacity, used=0, free=capacity)
+        disk_usage = patch("download.shutil.disk_usage", return_value=usage)
+        disk_usage.start()
+        cls.addClassCleanup(disk_usage.stop)
         jobs.init()
         cls.http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=cls.http.serve_forever, daemon=True).start()
@@ -44,6 +52,13 @@ class Tests(unittest.TestCase):
             return response.status, response.read()
         finally:
             client.close()
+
+    def test_reserve_boundary(self):
+        self.assertEqual(download.RESERVE, 512 * 1024**2)
+        free = download.shutil.disk_usage(root).free
+        download.space(free - download.RESERVE)
+        with self.assertRaisesRegex(ValueError, "Недостаточно места"):
+            download.space(free - download.RESERVE + 1)
 
     def test_release(self):
         code, raw = self.call("/api/status")
